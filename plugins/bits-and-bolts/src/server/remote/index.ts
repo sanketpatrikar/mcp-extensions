@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { error, log } from "node:console";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { readFile } from "node:fs/promises";
-import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { gzipSync } from "node:zlib";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import {
   accountFromAuthorization,
@@ -32,6 +33,26 @@ const icons = [
     sizes: ["any"],
   },
 ];
+type StaticAsset = {
+  type: string;
+  raw: Buffer;
+  gzip: Buffer;
+  etag: string;
+  gzipEtag: string;
+};
+
+async function loadStaticAsset(url: URL, type: string): Promise<StaticAsset> {
+  const raw = await readFile(url);
+  const digest = createHash("sha256").update(raw).digest("base64url");
+  return {
+    type,
+    raw,
+    gzip: gzipSync(raw, { level: 6 }),
+    etag: `"${digest}"`,
+    gzipEtag: `"${digest}-gzip"`,
+  };
+}
+
 const assets = new Map<string, { url: URL; type: string }>([
   [
     "/occt-import-js.wasm",
@@ -50,6 +71,41 @@ for (const seed of seeds) {
         : "application/octet-stream",
     });
   }
+}
+const preparedAssets = new Map<string, Promise<StaticAsset>>();
+
+function preparedAsset(path: string, asset: { url: URL; type: string }) {
+  let pending = preparedAssets.get(path);
+  if (!pending) {
+    pending = loadStaticAsset(asset.url, asset.type).catch((error: unknown) => {
+      preparedAssets.delete(path);
+      throw error;
+    });
+    preparedAssets.set(path, pending);
+  }
+  return pending;
+}
+
+function acceptsGzip(request: Request) {
+  return /\bgzip\b/i.test(request.headers.get("accept-encoding") ?? "");
+}
+
+function staticAssetResponse(asset: StaticAsset, request: Request) {
+  const gzip = acceptsGzip(request);
+  const etag = gzip ? asset.gzipEtag : asset.etag;
+  const headers = {
+    "Content-Type": asset.type,
+    "Cache-Control": "public, max-age=3600",
+    ETag: etag,
+    Vary: "Accept-Encoding",
+    ...(gzip ? { "Content-Encoding": "gzip" } : {}),
+  };
+  if (request.headers.get("if-none-match") === etag) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(new Uint8Array(gzip ? asset.gzip : asset.raw), {
+    headers,
+  });
 }
 // Give shared SDK tools CAD descriptions and app submission annotations.
 const toolMetadata = {
@@ -211,9 +267,9 @@ async function route(request: Request): Promise<Response> {
   }
   const asset = assets.get(url.pathname);
   if (asset && request.method === "GET")
-    return new Response(
-      Readable.toWeb(createReadStream(asset.url)) as ReadableStream,
-      { headers: { "Content-Type": asset.type } },
+    return staticAssetResponse(
+      await preparedAsset(url.pathname, asset),
+      request,
     );
   if (url.pathname === "/" && request.method === "GET") {
     return new Response(
@@ -235,11 +291,10 @@ createServer(async (req, res) => {
     "Access-Control-Allow-Headers":
       "Content-Type, Authorization, MCP-Protocol-Version, MCP-Session-Id, MCP-Method, MCP-Name, Last-Event-ID",
     "Access-Control-Expose-Headers":
-      "MCP-Session-Id, MCP-Protocol-Version, WWW-Authenticate",
-    "Cache-Control": "no-store",
+      "MCP-Session-Id, MCP-Protocol-Version, WWW-Authenticate, ETag",
   };
   if (req.method === "OPTIONS") {
-    res.writeHead(204, cors);
+    res.writeHead(204, { ...cors, "Cache-Control": "no-store" });
     res.end();
     return;
   }
@@ -260,10 +315,15 @@ createServer(async (req, res) => {
       },
     );
     const response = await route(request);
-    res.writeHead(response.status, {
+    const responseHeaders: Record<string, string> = {
       ...cors,
       ...Object.fromEntries(response.headers),
-    });
+    };
+    // Auth, MCP, uploads, and per-account files stay uncached.
+    if (!response.headers.has("Cache-Control")) {
+      responseHeaders["Cache-Control"] = "no-store";
+    }
+    res.writeHead(response.status, responseHeaders);
     if (response.body)
       await pipeline(
         Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>),
@@ -274,7 +334,7 @@ createServer(async (req, res) => {
     error("Remote request failed", { error: cause });
     if (res.headersSent) res.destroy();
     else {
-      res.writeHead(500, cors);
+      res.writeHead(500, { ...cors, "Cache-Control": "no-store" });
       res.end("The remote CAD service could not complete the request.");
     }
   }
