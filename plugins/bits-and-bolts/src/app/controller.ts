@@ -4,6 +4,7 @@ import { createRenderer } from "./renderers/three.js";
 import { createLibrary, filterParts } from "./library.js";
 import { createExtensionsWalkthrough } from "./extensions-walkthrough.js";
 import { readLibraryCache, writeLibraryCache } from "./library-cache.js";
+import { decodeBase64 } from "./shared/base64.js";
 import { App } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod/v4";
 import {
@@ -125,25 +126,33 @@ export function startApp() {
   const status = (message: string) => {
     $("status").textContent = message;
   };
+  let wasmBytes: Promise<Uint8Array> | undefined;
   const renderer = createRenderer({
     container: $("viewport"),
     onChange() {
       $("camera").value = state.camera;
       queueContext();
     },
-    async readWasm() {
-      const response = await app.readServerResource({
-        uri: "cad-resource://bits-and-bolts/occt-import-js.wasm",
+    readWasm() {
+      // STEP imports reuse the same importer bytes for the life of the app.
+      wasmBytes ??= (async () => {
+        const response = await app.readServerResource({
+          uri: "cad-resource://bits-and-bolts/occt-import-js.wasm",
+        });
+        const content = response.contents?.[0];
+        if (content && "text" in content && /^https?:\/\//.test(content.text)) {
+          const download = await fetch(content.text);
+          if (!download.ok) throw Error("The STEP importer is unavailable.");
+          return new Uint8Array(await download.arrayBuffer());
+        }
+        if (!content || !("blob" in content))
+          throw Error("The STEP importer is unavailable.");
+        return decodeBase64(content.blob);
+      })().catch((error: unknown) => {
+        wasmBytes = undefined;
+        throw error;
       });
-      const content = response.contents?.[0];
-      if (content && "text" in content && /^https?:\/\//.test(content.text)) {
-        const download = await fetch(content.text);
-        if (!download.ok) throw Error("The STEP importer is unavailable.");
-        return new Uint8Array(await download.arrayBuffer());
-      }
-      if (!content || !("blob" in content))
-        throw Error("The STEP importer is unavailable.");
-      return Uint8Array.from(atob(content.blob), (c) => c.charCodeAt(0));
+      return wasmBytes;
     },
   });
   const library = createLibrary({
@@ -376,7 +385,7 @@ export function startApp() {
     }
     return {
       format: source.format,
-      bytes: Uint8Array.from(atob(source.blob), (c) => c.charCodeAt(0)).buffer,
+      bytes: decodeBase64(source.blob).buffer,
     };
   }
   async function openPart(part: PublicCadPart, discardUnsaved = false) {
@@ -490,7 +499,7 @@ export function startApp() {
     if (!content) throw new Error("Host returned no file contents.");
     const bytes =
       "blob" in content
-        ? Uint8Array.from(atob(content.blob), (c) => c.charCodeAt(0))
+        ? decodeBase64(content.blob)
         : new TextEncoder().encode(content.text || "");
     await renderer.load(
       {
@@ -1411,9 +1420,7 @@ export function startApp() {
           if (!content) throw Error("No source file returned.");
           bytes =
             "blob" in content
-              ? Uint8Array.from(atob(content.blob), (character) =>
-                  character.charCodeAt(0),
-                )
+              ? decodeBase64(content.blob)
               : new TextEncoder().encode(content.text);
         } else {
           status("This part is already in the library.");

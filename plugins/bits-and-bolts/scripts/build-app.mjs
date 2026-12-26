@@ -1,11 +1,37 @@
 /* global URL */
 
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { build } from "vite";
+
+const englishZodLocales = fileURLToPath(
+  new URL("./zod-locales-en.js", import.meta.url),
+);
+
+function zodEnglishLocales() {
+  return {
+    name: "zod-english-locales",
+    enforce: "pre",
+    resolveId(source, importer) {
+      if (!importer) return;
+      const from = importer.replaceAll("\\", "/");
+      const request = source.replaceAll("\\", "/");
+      if (
+        from.includes("/zod/") &&
+        (request === "../locales/index.js" ||
+          request === "./locales/index.js" ||
+          request.endsWith("/locales/index.js"))
+      ) {
+        return englishZodLocales;
+      }
+    },
+  };
+}
 
 export async function buildApp({ localFilesystem = true } = {}) {
   const output = await build({
     configFile: false,
+    plugins: [zodEnglishLocales()],
     define: { __LOCAL_FILESYSTEM__: JSON.stringify(localFilesystem) },
     build: {
       write: false,
