@@ -20,7 +20,10 @@ published.exports = Object.fromEntries(
             path
               .replace("./src/", "./")
               .replace("./dist/", "./")
-              .replace(/\.ts$/, condition === "types" ? ".d.ts" : ".js"),
+              .replace(
+                /(?<!\.d)\.ts$/,
+                condition === "types" ? ".d.ts" : ".js",
+              ),
           ]),
         ),
   ]),

@@ -10,6 +10,7 @@ export default tseslint.config(
       "**/dist/**",
       "**/node_modules/**",
       "**/.test-build/**",
+      "**/.local/**",
     ],
   },
   eslint.configs.recommended,

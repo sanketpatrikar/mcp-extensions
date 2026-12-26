@@ -19,6 +19,15 @@ const project = fileURLToPath(new URL("../", import.meta.url));
 const manifest = JSON.parse(
   await readFile(join(project, "package.json"), "utf8"),
 );
+const builtManifest = JSON.parse(
+  await readFile(join(project, "dist/package.json"), "utf8"),
+);
+for (const entry of Object.values(builtManifest.exports)) {
+  const types = typeof entry === "string" ? entry : entry.types;
+  if (typeof types === "string" && types.endsWith(".d.d.ts")) {
+    throw new Error(`Generated types path is invalid: ${types}`);
+  }
+}
 const temporary = await mkdtemp(join(tmpdir(), "mcp-extensions-package-"));
 try {
   execFileSync("pnpm", ["pack", "--pack-destination", temporary], {
