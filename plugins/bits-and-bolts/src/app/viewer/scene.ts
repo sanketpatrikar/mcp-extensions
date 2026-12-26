@@ -166,6 +166,26 @@ export function mountScene(
     }
   }
 
+  let frame = 0;
+  let running = false;
+  function requestRender() {
+    if (!running || frame) return;
+    frame = requestAnimationFrame(renderFrame);
+  }
+  function renderFrame() {
+    frame = 0;
+    if (!running) return;
+    if (container.clientWidth === 0 || container.clientHeight === 0) return;
+    // update() keeps returning true while damping is still moving the camera.
+    const cameraChanged = controls.update();
+    renderer.render(scene, camera);
+    if (cameraChanged) {
+      notify();
+      requestRender();
+    }
+  }
+  controls.addEventListener("change", requestRender);
+
   function syncTheme() {
     const backgroundColor = new Color(getThemeBackgroundColor(container));
     scene.background = backgroundColor;
@@ -174,6 +194,7 @@ export function mountScene(
       0.7152 * backgroundColor.g +
       0.0722 * backgroundColor.b;
     overlayMaterial.color.set(luminance > 0.5 ? "#172033" : "#edf4ff");
+    requestRender();
   }
   syncTheme();
 
@@ -275,6 +296,7 @@ export function mountScene(
     hover.clear();
     delete container.dataset.controlHover;
     renderer.domElement.style.cursor = picking ? "crosshair" : "";
+    requestRender();
   }
 
   function handlePointerMove(event: PointerEvent) {
@@ -290,6 +312,7 @@ export function mountScene(
     }
     hovered = mesh;
     highlight(mesh);
+    requestRender();
   }
 
   function handlePointerUp(event: PointerEvent) {
@@ -400,6 +423,7 @@ export function mountScene(
     lighting.updateBounds(bounds);
     controls.update();
     notify();
+    requestRender();
   }
 
   function setView(next: ViewPreset) {
@@ -431,6 +455,7 @@ export function mountScene(
         next === "solid" || next === "edges";
     renderer.shadowMap.needsUpdate = true;
     notify();
+    requestRender();
   }
 
   function resize() {
@@ -440,20 +465,13 @@ export function mountScene(
     if (width > 0 && height > 0) {
       renderer.setSize(width, height);
     }
+    requestRender();
   }
 
   const observer = new ResizeObserver(resize);
   updateProjection();
   setView(preferences.defaultView);
 
-  let frame = 0;
-  function animate() {
-    frame = requestAnimationFrame(animate);
-    if (container.clientWidth === 0 || container.clientHeight === 0) return;
-    const cameraChanged = controls.update();
-    renderer.render(scene, camera);
-    if (cameraChanged) notify();
-  }
   // Keep the previous scene alive until this finishes so shared shader programs survive.
   const ready = renderer.compileAsync(scene, camera).then(() => {});
 
@@ -461,10 +479,12 @@ export function mountScene(
     ready,
     start() {
       activate();
-      if (!frame) frame = requestAnimationFrame(animate);
+      running = true;
+      requestRender();
     },
     stop() {
       deactivate();
+      running = false;
       cancelAnimationFrame(frame);
       frame = 0;
     },
@@ -501,6 +521,7 @@ export function mountScene(
     setGrid(visible) {
       grid.visible = visible;
       notify();
+      requestRender();
     },
     setUnits(next) {
       units = next;
@@ -527,12 +548,14 @@ export function mountScene(
       controls.update();
       preset = "custom";
       notify();
+      requestRender();
     },
     setZoom(zoom) {
       settleControls();
       camera.zoom = zoom;
       camera.updateProjectionMatrix();
       notify();
+      requestRender();
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -551,8 +574,10 @@ export function mountScene(
     },
     dispose() {
       deactivate();
+      running = false;
       cancelAnimationFrame(frame);
       tint.dispose();
+      controls.removeEventListener("change", requestRender);
       controls.removeEventListener("end", handleOrbit);
       listeners.clear();
       // deactivate() has already disconnected all controls; inactive candidates never connect.
